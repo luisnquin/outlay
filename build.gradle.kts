@@ -11,8 +11,8 @@ android {
         applicationId = "com.luisnquin.outlay"
         minSdk = 29
         targetSdk = 37
-        versionCode = 15
-        versionName = "0.11.0"
+        versionCode = 20
+        versionName = "0.14.0"
     }
 
     buildTypes {

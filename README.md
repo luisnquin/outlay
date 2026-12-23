@@ -1,6 +1,6 @@
 # Outlay
 
-A private Android calendar of your subscriptions: what you pay for, what it costs per month and per year, and when each one charges next.
+A private Android calendar of your subscriptions and recurring bills: what you pay for, what each month and year costs, and when each one charges next.
 
 <img src="docs/screenshot.png" width="320" alt="Outlay showing a month calendar with the active subscriptions below it">
 

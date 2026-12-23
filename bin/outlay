@@ -26,7 +26,13 @@ A subscription:
     "icon": "claude",          optional: found from the name when missing
     "brand": "Anthropic",      optional: the company or brand behind it
     "method": "BCP 1234",      optional: what pays it, spelled the same in each one
-    "next_method": "Yape",     optional: what should pay the next charge, when that will change
+    "moves": {"2027-01-10": "Yape"},
+                               optional: what takes over the payments, from each date on
+    "amount_max": "35.00",     optional: for a bill that varies; "amount" is then the minimum
+    "billed": {"2027-01-05": "26.30"},
+                               optional: what such a bill asks for, not paid yet, by due date
+    "paid": {"2026-12-05": "24.10"},
+                               optional: what such a bill really charged, by payment date
     "note": "...",             optional: shown with the subscription
     "source": "Gmail: billing@anthropic.com, 'Your receipt', 2026-11-04"
                                optional: where an agent found it, shown with it

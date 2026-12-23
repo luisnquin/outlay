@@ -29,6 +29,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButton
@@ -41,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
@@ -53,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,9 +68,12 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -92,12 +98,23 @@ private val CODE_BEFORE_DIGIT = Regex("(?<=\\p{L})(?=\\d)")
 fun money(amount: BigDecimal, currency: String): String =
     NumberFormat.getCurrencyInstance().apply { this.currency = Currency.getInstance(currency) }.format(amount).replace(CODE_BEFORE_DIGIT, "\u00a0")
 
-private fun Map<String, BigDecimal>.text() = entries.sortedByDescending { it.value }.joinToString(" +\u00a0") { money(it.value, it.key) }
+private fun Cost.mark(text: String) = if (estimated) "≈\u00a0$text" else text
 
-private fun plain(amount: BigDecimal, currency: String): String = NumberFormat.getNumberInstance().apply {
-    minimumFractionDigits = Currency.getInstance(currency).defaultFractionDigits
-    maximumFractionDigits = minimumFractionDigits
-}.format(amount)
+fun money(cost: Cost, currency: String): String = cost.mark(money(cost.amount, currency))
+
+private fun Map<String, Cost>.text() = entries.sortedByDescending { it.value.amount }.joinToString(" +\u00a0") { money(it.value, it.key) }
+
+fun plain(cost: Cost, currency: String): String {
+    val digits = Currency.getInstance(currency).defaultFractionDigits
+    return cost.mark(NumberFormat.getNumberInstance().apply { minimumFractionDigits = digits; maximumFractionDigits = digits }.format(cost.amount))
+}
+
+@Composable
+fun Charge.state(): String? = when {
+    !expense.varies -> null
+    !open -> stringResource(R.string.paid)
+    else -> stringResource(if (billed == null) R.string.estimate else R.string.to_pay)
+}
 
 fun LocalDate.text(pattern: String): String = format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
 
@@ -116,26 +133,33 @@ fun Home(today: LocalDate) {
     var byMethod by rememberSaveable { mutableStateOf(false) }
     val repeats = Repeat.entries.associateWith { stringResource(it.label) }
     val noMethod = stringResource(R.string.no_method)
-    val aMonth = stringResource(R.string.a_month)
     val cancelled = stringResource(R.string.cancelled)
-    val ending = remember(expenses, today) { expenses.ending(today) }
-    val current = day == null && month == YearMonth.from(today) && (upcoming.isNotEmpty() || ending.isNotEmpty())
+    val toSettle = stringResource(R.string.to_settle)
+    var summing by remember { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val thisMonth = month == YearMonth.from(today)
+    val ended = remember(expenses, today, month) {
+        expenses.ended(month.atDay(1), month.atEndOfMonth(), today).filter { gone -> thisMonth || charges.none { it.expense.id == gone.expense.id } }
+    }
+    val current = day == null && thisMonth && (upcoming.isNotEmpty() || ended.isNotEmpty())
     val next = upcoming.values.flatten().sortedBy { it.date }
-    val switchable = current && next.any { it.expense.expected != null }
+    val (unsettled, later) = next.partition { it.open && it.date <= month.atEndOfMonth() }
+    val going = later.map { it.orPaidIn(month) }.sortedBy { it.date }
+    val switchable = current && going.any { it.method != null }
     val chosen = day
     val sections = when {
         expenses.isEmpty() -> emptyList()
-        chosen != null -> listOf(Section(chosen.text("EEEE d MMMM"), charges.filter { it.date == chosen }, empty = R.string.empty_day, dated = false))
+        chosen != null -> listOf(charges.filter { it.date == chosen }.let { Section(chosen.text("EEEE d MMMM"), it, if (it.size > 1) it.sum().text() else "", empty = R.string.empty_day, dated = false) })
         current -> {
-            val going = if (switchable && byMethod) {
-                next.groupBy { it.expense.expected ?: noMethod }.toSortedMap(compareBy({ it == noMethod }, { it })).map { (method, charges) ->
-                    Section(method, charges, aMonth.format(charges.map { it.expense }.yearly(today).monthly().text()), logo = method != noMethod)
-                }
-            } else upcoming.map { (repeat, charges) -> Section(repeats.getValue(repeat), charges, total = "", repeats = false) }
-            if (ending.isEmpty()) going else going + Section(cancelled, ending, total = "", dated = false)
+            val rest = if (switchable && byMethod) {
+                val (moving, staying) = going.partition { it.move != null }
+                moving.groupBy { it.move?.copy(since = null) }.map { (move, charges) -> Section("${move?.from} → ${move?.to}", charges, move = move) } +
+                    staying.groupBy { it.method ?: noMethod }.toSortedMap(compareBy({ it == noMethod }, { it })).map { (method, charges) -> Section(method, charges, logo = method != noMethod) }
+            } else going.groupBy { it.expense.repeat }.toSortedMap().map { (repeat, charges) -> Section(repeats.getValue(repeat), charges, repeats = false) }
+            if (unsettled.isEmpty()) rest else listOf(Section(toSettle, unsettled)) + rest
         }
         else -> listOf(Section(month.atDay(1).text("LLLL yyyy"), charges))
-    }
+    } + if (day == null && ended.isNotEmpty()) listOf(Section(cancelled, ended, dated = false, gone = true)) else emptyList()
 
     val list = rememberLazyListState()
     val top = if (wide) 0 else 1
@@ -155,7 +179,7 @@ fun Home(today: LocalDate) {
             if (i > 0) item { Heading(section) }
             if (section.charges.isEmpty()) item { Text(stringResource(section.empty), Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(section.charges, key = { "${it.expense.id} ${it.date}" }) {
-                Movement(it, section.dated, section.repeats, today, Modifier.animateItem(placementSpec = null, fadeOutSpec = null)) { editing = it.expense }
+                Movement(it, section, today, Modifier.animateItem(placementSpec = null, fadeOutSpec = null)) { editing = it.expense }
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
@@ -181,12 +205,12 @@ fun Home(today: LocalDate) {
     ) { insets ->
         val overview = @Composable {
             Spacer(Modifier.height(16.dp))
-            Calendar(pager, month, expenses, today, day) { day = if (day == it) null else it }
+            Calendar(pager, month, expenses, today, day, { settings = true }) { day = if (day == it) null else it }
             if (expenses.isEmpty()) Starters { adding = it }
-            val yearly = remember(expenses, today) { expenses.yearly(today) }
-            if (yearly.isNotEmpty()) Totals(yearly)
+            if (charges.isNotEmpty()) Total(month, charges.sum()) { summing = true }
+            if (next.isNotEmpty()) Yearly(next.sum { it.expense.yearly })
         }
-        Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding()), Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding()).imePadding(), Alignment.TopCenter) {
             val bottom = insets.calculateBottomPadding() + 96.dp
             if (wide) {
                 Row(Modifier.widthIn(max = 1000.dp).padding(horizontal = 24.dp), Arrangement.spacedBy(24.dp)) {
@@ -206,6 +230,8 @@ fun Home(today: LocalDate) {
         val start = day ?: if (month == YearMonth.from(today)) today else month.atDay(1)
         Editor(editing, start, adding.orEmpty()) { adding = null; editing = null }
     }
+    if (settings) Settings { settings = false }
+    if (summing) Breakdown(month, charges, ended.map { it.expense }) { summing = false }
 }
 
 private val POPULAR = listOf(
@@ -224,30 +250,28 @@ private fun Starters(onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun Totals(yearly: Map<String, BigDecimal>) {
-    val grey = MaterialTheme.colorScheme.onSurfaceVariant
-    val monthLabel = stringResource(R.string.per_month)
-    val yearLabel = stringResource(R.string.per_year)
-    val monthly = yearly.monthly()
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
-        Row {
-            Spacer(Modifier.weight(0.5f))
-            listOf(monthLabel, yearLabel).forEach {
-                Text(it, Modifier.weight(1f).clearAndSetSemantics {}, color = grey, fontSize = 13.sp, textAlign = TextAlign.End)
-            }
+private fun Total(month: YearMonth, sums: Map<String, Cost>, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.padding(horizontal = 20.dp, vertical = 8.dp).fillMaxWidth().clip(ControlShape).background(colors.surfaceContainerHighest)
+            .clickable(role = Role.Button, onClick = onOpen).padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.month_total, month.atDay(1).text("MMMM")), Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 14.sp)
+        Column(horizontalAlignment = Alignment.End) {
+            sums.entries.sortedByDescending { it.value.amount }.forEach { (currency, sum) -> Text(money(sum, currency), fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold) }
         }
-        yearly.entries.sortedByDescending { it.value }.forEach { (currency, sum) ->
-            Row {
-                Text(Currency.getInstance(currency).symbol, Modifier.weight(0.5f).alignByBaseline().clearAndSetSemantics {}, color = grey, fontSize = 15.sp)
-                listOf(monthLabel to monthly.getValue(currency), yearLabel to sum).forEach { (label, amount) ->
-                    val spoken = "$label: ${money(amount, currency)}"
-                    Text(
-                        plain(amount, currency),
-                        Modifier.weight(1f).alignByBaseline().clearAndSetSemantics { contentDescription = spoken },
-                        fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End,
-                    )
-                }
-            }
+        Icon(painterResource(R.drawable.ic_next), null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Yearly(sums: Map<String, Cost>) {
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.padding(start = 36.dp, end = 60.dp, top = 4.dp, bottom = 12.dp).fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.per_year), Modifier.weight(1f).alignByBaseline(), color = grey, fontSize = 14.sp)
+        Column(Modifier.alignByBaseline(), horizontalAlignment = Alignment.End) {
+            sums.entries.sortedByDescending { it.value.amount }.forEach { (currency, sum) -> Text(money(sum, currency), color = grey, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -255,7 +279,7 @@ private fun Totals(yearly: Map<String, BigDecimal>) {
 @Composable
 private fun Calendar(
     pager: PagerState, month: YearMonth, expenses: List<Expense>, today: LocalDate, selected: LocalDate?,
-    onDay: (LocalDate) -> Unit,
+    onSettings: () -> Unit, onDay: (LocalDate) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val firstWeekday = WeekFields.of(Locale.getDefault()).firstDayOfWeek
@@ -273,6 +297,7 @@ private fun Calendar(
             Column(Modifier.weight(1f).heightIn(min = 52.dp).padding(start = 8.dp), Arrangement.Center) {
                 Text(month.atDay(1).text("LLLL yyyy").replaceFirstChar(Char::uppercase), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
+            IconButton(onSettings) { Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings), Modifier.size(20.dp), tint = grey) }
             Arrow(R.drawable.ic_previous, stringResource(R.string.previous), -1)
             Arrow(R.drawable.ic_next, stringResource(R.string.next), 1)
         }
@@ -342,8 +367,8 @@ private fun Day(date: LocalDate, charges: List<Charge>, today: Boolean, chosen: 
 }
 
 private data class Section(
-    val title: String, val charges: List<Charge>, val total: String = charges.totals().text(), val empty: Int = R.string.empty,
-    val dated: Boolean = true, val repeats: Boolean = true, val logo: Boolean = false,
+    val title: String, val charges: List<Charge>, val total: String = "", val empty: Int = R.string.empty,
+    val dated: Boolean = true, val repeats: Boolean = true, val logo: Boolean = false, val gone: Boolean = false, val move: Move? = null,
 )
 
 @Composable
@@ -368,7 +393,7 @@ private fun Pinned(list: LazyListState, sections: List<Section>, top: Int, switc
 }
 
 @Composable
-private fun Movement(charge: Charge, dated: Boolean, repeats: Boolean, today: LocalDate, modifier: Modifier, onEdit: () -> Unit) {
+private fun Movement(charge: Charge, section: Section, today: LocalDate, modifier: Modifier, onEdit: () -> Unit) {
     val (date, expense) = charge
     val grey = MaterialTheme.colorScheme.onSurfaceVariant
     var open by rememberSaveable { mutableStateOf(false) }
@@ -380,29 +405,40 @@ private fun Movement(charge: Charge, dated: Boolean, repeats: Boolean, today: Lo
                 .heightIn(min = 64.dp).padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
         ) {
-            Tile(expense, 44.dp)
+            Tile(expense, 44.dp, Modifier.alpha(if (section.gone) 0.5f else 1f))
             Column(Modifier.weight(1f)) {
-                Text(expense.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(expense.name, color = if (section.gone) grey else Color.Unspecified, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val ended = when {
                     Store.expenses.any { it.name == expense.name && it.active(today) } -> null
                     expense.until != null && expense.until >= today -> stringResource(R.string.ends_on, expense.until.text("d MMM"))
+                    section.gone && expense.until != null -> stringResource(R.string.ended_on, expense.until.text("d MMM"))
                     else -> stringResource(R.string.inactive)
                 }
-                val moving = expense.nextMethod?.takeIf { date >= today }?.let { stringResource(R.string.expected_on, it.replace(' ', '\u00a0')) }
+                val move = charge.move?.takeUnless { section.gone || YearMonth.from(date) < YearMonth.from(today) }
+                val state = charge.state()?.takeUnless { section.gone }
                 val brand = expense.brand?.takeUnless { expense.name.contains(it, ignoreCase = true) }
-                val repeat = stringResource(expense.repeat.label).takeIf { repeats && expense.repeat != Repeat.MONTHLY }
-                val detail = listOfNotNull(date.near(today).takeIf { dated }, moving, repeat, brand, ended).joinToString(" · ")
+                val repeat = stringResource(expense.repeat.label).takeIf { section.repeats && expense.repeat != Repeat.MONTHLY }
+                val detail = listOfNotNull(date.near(today).takeIf { section.dated }, state, move?.since?.let { stringResource(R.string.changes_on, it.text("d MMM")) }, repeat, brand, ended).joinToString(" · ")
                 if (detail.isNotEmpty()) Text(detail, color = grey, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (move != null && section.move == null) Route(move, Modifier.padding(top = 4.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(money(expense.amount, expense.currency), fontWeight = FontWeight.SemiBold)
+                Text(
+                    money(charge.cost, expense.currency), color = if (section.gone) grey else Color.Unspecified, fontWeight = FontWeight.SemiBold,
+                    textDecoration = TextDecoration.LineThrough.takeIf { section.gone },
+                )
                 Icon(painterResource(R.drawable.ic_next), null, Modifier.size(18.dp).rotate(turn), tint = grey)
             }
         }
         AnimatedVisibility(open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             Column(Modifier.padding(start = 78.dp, end = 20.dp, top = 4.dp, bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
-                Detail(R.string.method, expense.method ?: stringResource(R.string.not_set), expense.method)
-                expense.nextMethod?.let { Detail(R.string.next_method, it, it) }
+                if (expense.varies && !section.gone && expense.due(minOf(date, today)) == expense.due(date)) Record(charge, today)
+                Detail(R.string.method, charge.method ?: stringResource(R.string.not_set), charge.method)
+                charge.movedFrom?.let { Detail(R.string.before, it, it) }
+                expense.moves.filterKeys { it > date }.forEach { (day, method) -> Detail(stringResource(R.string.from_day, day.text("d MMM yyyy")), method, method) }
+                if (expense.paid.isNotEmpty()) Detail(
+                    R.string.charged, expense.paid.entries.reversed().take(6).joinToString("\n") { "${it.key.text("d MMM")}: ${money(it.value, expense.currency)}" },
+                )
                 Detail(R.string.repeats, stringResource(expense.repeat.label))
                 Detail(R.string.first, expense.date.text("d MMM yyyy"))
                 expense.until?.let { Detail(R.string.ends, it.text("d MMM yyyy")) }
@@ -416,9 +452,49 @@ private fun Movement(charge: Charge, dated: Boolean, repeats: Boolean, today: Lo
 }
 
 @Composable
-private fun Detail(label: Int, value: String, logo: String? = null) {
+private fun Route(move: Move, modifier: Modifier = Modifier, size: TextUnit = 13.sp, logo: Dp = 18.dp, weight: FontWeight = FontWeight.Medium) {
+    FlowRow(modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        @Composable
+        fun Payer(name: String) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Tile(name, name, logo)
+            Text(name, fontSize = size, fontWeight = weight)
+        }
+        Payer(move.from)
+        Text("→", fontSize = size, fontWeight = weight)
+        Payer(move.to)
+    }
+}
+
+@Composable
+private fun Record(charge: Charge, today: LocalDate) {
+    val known = if (charge.open) charge.billed else charge.cost.amount
+    var text by remember(charge) { mutableStateOf(known?.toPlainString().orEmpty()) }
+    val amount = text.amount()
+    val focus = LocalFocusManager.current
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Field(Modifier.weight(1f), error = text.isNotEmpty() && amount == null) {
+            Input(
+                text, { text = it }, stringResource(if (charge.open) R.string.amount_billed else R.string.amount_paid), Modifier.weight(1f),
+                keyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        }
+        Action(stringResource(R.string.save), tone = Tone.QUIET, enabled = if (text.isEmpty()) known != null else amount != null && amount != known) {
+            focus.clearFocus()
+            Store.upsert(listOf(if (charge.open) charge.billedAt(amount) else charge.paidOn(charge.date, amount)))
+        }
+    }
+    if (charge.open && amount != null) Action(stringResource(R.string.mark_paid), Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Store.upsert(listOf(charge.paidOn(minOf(charge.date, today), amount)))
+    }
+}
+
+@Composable
+private fun Detail(label: Int, value: String, logo: String? = null) = Detail(stringResource(label), value, logo)
+
+@Composable
+private fun Detail(label: String, value: String, logo: String? = null) {
     Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(label), Modifier.weight(0.4f).alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+        Text(label, Modifier.weight(0.4f).alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
         Row(Modifier.weight(0.6f).alignByBaseline(), Arrangement.spacedBy(8.dp)) {
             if (logo != null) Tile(logo, logo, 20.dp)
             Text(value, Modifier.alignByBaseline(), fontSize = 14.sp, lineHeight = 18.sp)
@@ -449,6 +525,10 @@ private fun Heading(section: Section, modifier: Modifier = Modifier) {
         }.padding(horizontal = 20.dp, vertical = 12.dp),
         Arrangement.spacedBy(12.dp),
     ) {
+        if (section.move != null) {
+            Route(section.move, Modifier.semantics { heading() }, 18.sp, 28.dp, FontWeight.SemiBold)
+            return@Row
+        }
         if (section.logo) Tile(text, text, 28.dp, Modifier.align(Alignment.CenterVertically))
         Text(text, Modifier.alignByBaseline().semantics { heading() }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Text(section.total, Modifier.weight(1f).alignByBaseline(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, textAlign = TextAlign.End)

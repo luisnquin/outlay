@@ -33,7 +33,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.math.BigDecimal
 
+fun String.amount(): BigDecimal? = replace(',', '.').toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
+
+val SheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 val CardShape = RoundedCornerShape(24.dp)
 val ControlShape = RoundedCornerShape(14.dp)
 private val OptionShape = RoundedCornerShape(10.dp)
@@ -58,12 +62,13 @@ fun Field(modifier: Modifier = Modifier, error: Boolean = false, content: @Compo
 fun Input(
     value: String, onValue: (String) -> Unit, label: String, modifier: Modifier = Modifier,
     style: TextStyle = TextStyle(), placeholder: String = label, enabled: Boolean = true, keyboard: KeyboardOptions = KeyboardOptions.Default,
+    color: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val colors = MaterialTheme.colorScheme
     val text = LocalTextStyle.current.merge(style)
     BasicTextField(
         value, onValue, modifier.semantics { contentDescription = label }, enabled = enabled, singleLine = true,
-        textStyle = text.copy(color = colors.onSurface), keyboardOptions = keyboard, cursorBrush = SolidColor(colors.onSurface),
+        textStyle = text.copy(color = color), keyboardOptions = keyboard, cursorBrush = SolidColor(colors.onSurface),
     ) { field ->
         Box(Modifier.heightIn(min = 56.dp), if (style.textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart) {
             if (value.isEmpty()) Text(placeholder, Modifier.clearAndSetSemantics {}, style = text, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

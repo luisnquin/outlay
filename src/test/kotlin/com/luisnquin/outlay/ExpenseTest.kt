@@ -1,6 +1,7 @@
 package com.luisnquin.outlay
 
 import java.time.LocalDate
+import java.time.YearMonth
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -40,7 +41,7 @@ class ExpenseTest {
         assertTrue(sub.active(today))
         val ended = sub.copy(until = today)
         assertFalse(ended.active(today))
-        assertEquals(emptyMap<String, Any>(), listOf(ended).yearly(today))
+        assertEquals(emptyMap<Repeat, Any>(), listOf(ended).upcoming(today))
         assertEquals(listOf("2026-11-22", "2026-12-22", "2027-01-22"), ended.within("2026-01-01", "2028-01-01"))
     }
 
@@ -51,9 +52,12 @@ class ExpenseTest {
         val cancelled = sub.cancelled(today)
         assertEquals(day("2027-02-21"), cancelled.until)
         assertFalse(cancelled.active(today))
-        assertEquals(listOf(Charge(today, cancelled)), listOf(cancelled).ending(day("2027-02-21")))
-        assertEquals(emptyList<Charge>(), listOf(cancelled).ending(day("2027-02-22")))
-        assertEquals(emptyList<Charge>(), listOf(cancelled, sub.copy(id = "b", date = day("2027-02-22"))).ending(today))
+        fun List<Expense>.february(on: LocalDate) = ended(day("2027-02-01"), day("2027-02-28"), on)
+        assertEquals(listOf(Charge(today, cancelled)), listOf(cancelled).february(today))
+        assertEquals(listOf(Charge(today, cancelled)), listOf(cancelled).february(day("2027-02-25")))
+        assertEquals(emptyList<Charge>(), listOf(cancelled).ended(day("2027-03-01"), day("2027-03-31"), today))
+        assertEquals(emptyList<Charge>(), listOf(cancelled, sub.copy(id = "b", date = day("2027-02-22"))).february(today))
+        assertEquals(emptyList<Charge>(), listOf(cancelled, sub.copy(id = "b", date = day("2027-02-22"), until = day("2027-03-21"))).february(day("2027-04-01")).filter { it.expense.id == "a" })
         assertEquals(sub, cancelled.resumed(day("2027-02-10"), "b"))
     }
 
@@ -66,9 +70,57 @@ class ExpenseTest {
     }
 
     @Test
+    fun aMoveKeepsThePastOnTheOldCard() {
+        val sub = expense("2026-11-22", Repeat.MONTHLY).copy(method = "BBVA 1234")
+        val moved = sub.paidWith("BCP 5678", day("2026-12-24"))
+        assertEquals(listOf("BBVA 1234", "BBVA 1234", "BCP 5678", "BCP 5678"), moved.charges(day("2026-11-01"), day("2027-02-28")).map { it.method })
+        assertEquals(listOf(null, null, "BBVA 1234", null), moved.charges(day("2026-11-01"), day("2027-02-28")).map { it.movedFrom })
+        val until = day("2026-12-24")
+        val move = Move("BBVA 1234", "BCP 5678")
+        assertEquals(
+            listOf(move.copy(since = until), move.copy(since = until), move, null),
+            moved.charges(day("2026-11-01"), day("2027-02-28")).map { it.move },
+        )
+        assertEquals(null, Charge(day("2026-12-22"), moved.copy(until = day("2026-12-23"))).move)
+        assertEquals(sub, moved.paidWith("BBVA 1234", day("2026-12-24")))
+        assertEquals(listOf("BCP 5678", "Yape"), moved.paidWith("Yape", day("2027-02-01")).moves.values.toList())
+        assertEquals("Yape", moved.paidWith("Yape", null).moves[day("2026-12-24")])
+        assertEquals(sub.copy(method = "Yape"), sub.paidWith("Yape", day("2026-11-22")))
+    }
+
+    @Test
     fun yearlyCostAddsEveryRepeat() {
-        val all = Repeat.entries.map { expense("2027-01-05", it) }
-        assertEquals(mapOf("USD" to "1040.00".toBigDecimal()), all.yearly(day("2027-01-10")))
+        val next = Repeat.entries.map { expense("2027-01-05", it) }.upcoming(day("2027-01-10")).values.flatten()
+        assertEquals(mapOf("USD" to Cost("1040.00".toBigDecimal())), next.sum { it.expense.yearly })
+        val bill = expense("2027-01-05", Repeat.MONTHLY).copy(amountMax = "40.00".toBigDecimal())
+        assertEquals(Cost("336".toBigDecimal(), true), bill.yearly)
+    }
+
+    @Test
+    fun aBillIsEstimatedThenBilledThenPaid() {
+        val bill = expense("2026-10-27", Repeat.MONTHLY).copy(amountMax = "40.00".toBigDecimal(), paid = sortedMapOf(day("2026-10-27") to "20.00".toBigDecimal(), day("2026-12-03") to "31.50".toBigDecimal()))
+        val estimate = Cost("26".toBigDecimal(), true)
+        fun month(from: String, to: String, of: Expense = bill) = listOf(of).charges(day(from), day(to)).map { it.date.toString() to it.cost }
+        assertEquals(emptyList<Any>(), month("2026-11-01", "2026-11-30"))
+        assertEquals(listOf("2026-12-03" to Cost("31.50".toBigDecimal()), "2026-12-27" to estimate), month("2026-12-01", "2026-12-31"))
+        assertEquals(day("2026-12-27"), bill.next(day("2026-12-20"))?.date)
+        val open = bill.next(day("2027-01-10"))!!
+        assertEquals(day("2026-12-27"), open.date)
+
+        val billed = open.billedAt("97.00".toBigDecimal())
+        assertEquals(listOf("2026-12-27" to Cost("97.00".toBigDecimal()), "2027-01-27" to estimate), month("2026-12-27", "2027-01-31", billed))
+        assertEquals(true, billed.next(day("2027-01-10"))!!.open)
+        assertEquals(bill, billed.next(day("2027-01-10"))!!.billedAt(null))
+
+        val paid = billed.next(day("2026-12-25"))!!.paidOn(day("2026-12-25"), "97.00".toBigDecimal())
+        assertEquals(emptyMap<Any, Any>(), paid.billed)
+        assertEquals(day("2027-01-27") to Cost("32".toBigDecimal(), true), paid.next(day("2026-12-25"))?.let { it.date to it.cost })
+        val next = paid.next(day("2026-12-25"))!!
+        assertEquals(day("2026-12-25") to Cost("97.00".toBigDecimal()), next.orPaidIn(YearMonth.of(2026, 12)).let { it.date to it.cost })
+        assertEquals(next, next.orPaidIn(YearMonth.of(2027, 1)))
+        assertEquals(open, open.orPaidIn(YearMonth.of(2026, 12)))
+        assertEquals(mapOf("USD" to Cost("129".toBigDecimal().setScale(2), true)), listOf(paid).charges(day("2026-12-25"), day("2027-01-31")).sum())
+        assertEquals(estimate.copy(amount = "28".toBigDecimal()), bill.copy(paid = sortedMapOf()).cost)
     }
 
     @Test
@@ -90,13 +142,13 @@ class ExpenseTest {
     @Test
     fun totalsKeepCurrenciesApart() {
         val usd = expense("2027-01-05", Repeat.WEEKLY)
-        val totals = listOf(usd, usd.copy(id = "b", currency = "PEN")).charges(day("2027-01-01"), day("2027-01-12")).totals()
-        assertEquals(mapOf("USD" to "32.00".toBigDecimal(), "PEN" to "32.00".toBigDecimal()), totals)
+        val totals = listOf(usd, usd.copy(id = "b", currency = "PEN")).charges(day("2027-01-01"), day("2027-01-12")).sum()
+        assertEquals(mapOf("USD" to Cost("32.00".toBigDecimal()), "PEN" to Cost("32.00".toBigDecimal())), totals)
     }
 
     @Test
     fun jsonRoundTrips() {
-        val all = listOf(expense("2027-01-05", Repeat.MONTHLY, "2027-06-05").copy(icon = "figma", note = "ñ", brand = "Figma, Inc.", source = "gmail: billing@figma.com", method = "BCP 1234", nextMethod = "Yape"), expense("2027-01-05", Repeat.YEARLY))
+        val all = listOf(expense("2027-01-05", Repeat.MONTHLY, "2027-06-05").copy(icon = "figma", note = "ñ", brand = "Figma, Inc.", source = "gmail: billing@figma.com", method = "BCP 1234", moves = sortedMapOf(day("2027-02-01") to "Yape"), amountMax = "20.50".toBigDecimal(), billed = sortedMapOf(day("2027-02-05") to "19.00".toBigDecimal()), paid = sortedMapOf(day("2027-01-05") to "18.20".toBigDecimal())), expense("2027-01-05", Repeat.YEARLY))
         assertEquals(all, parseExpenses(all.toJson()))
     }
 
@@ -104,7 +156,7 @@ class ExpenseTest {
     fun badImportsAreRefused() {
         val good = """{"id":"a","name":"X","amount":1.5,"currency":"USD","date":"2027-01-05","repeat":"monthly"}"""
         assertEquals("1.5", parseExpenses("[$good]").single().amount.toString())
-        for ((from, to) in listOf("\"a\"" to "\"a;rm\"", "1.5" to "-1", "USD" to "ZZZZ", "2027-01-05" to "05/01/2027", "monthly" to "once", "\"repeat\"" to "\"other\"")) {
+        for ((from, to) in listOf("\"a\"" to "\"a;rm\"", "1.5" to "-1", "USD" to "ZZZZ", "2027-01-05" to "05/01/2027", "monthly" to "once", "\"repeat\"" to "\"other\"", "\"id\"" to "\"amount_max\":1,\"id\"", "\"id\"" to "\"paid\":{\"2027-01-05\":0},\"id\"", "\"id\"" to "\"billed\":{\"2027-01-05\":0},\"id\"")) {
             assertThrows(IllegalArgumentException::class.java) { parseExpenses("[$good,${good.replace(from, to)}]") }
         }
     }
