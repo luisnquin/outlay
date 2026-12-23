@@ -1,0 +1,81 @@
+# Wrapped by flake.nix, which adds the shebang and strict mode.
+uri=content://com.luisnquin.outlay
+
+usage() {
+  cat <<'EOF'
+Read and write the subscriptions kept by the Outlay app on the phone, over adb.
+
+  outlay pull                  print every subscription as JSON
+  outlay push [file]           add or update subscriptions by id, from a file or stdin
+  outlay rm <id>...            delete subscriptions
+  outlay icons [text]          list the icon ids the app ships
+  outlay icon <id> <file>      add an icon (.svg, .png, .jpg, .webp) under an id of your own
+
+The device is $OUTLAY_DEVICE, a serial from `adb devices`. Where the `phone` command
+is installed it goes through that instead, and takes a name from `phone device list`.
+
+A subscription:
+  {
+    "id": "gmail:18f3c2",      stable: pushing the same id again updates it
+    "name": "Claude Pro",
+    "amount": "20.00",
+    "currency": "USD",         ISO 4217
+    "date": "2026-11-04",      first charge
+    "repeat": "monthly",       weekly, monthly or yearly
+    "until": "2027-03-04",     optional: last day it runs (cancelled, or its price changed)
+    "icon": "claude",          optional: found from the name when missing
+    "brand": "Anthropic",      optional: the company or brand behind it
+    "method": "BCP 1234",      optional: what pays it, spelled the same in each one
+    "next_method": "Yape",     optional: what should pay the next charge, when that will change
+    "note": "...",             optional: shown with the subscription
+    "source": "Gmail: billing@anthropic.com, 'Your receipt', 2026-11-04"
+                               optional: where an agent found it, shown with it
+  }
+A push replaces the whole subscription: pull first and send back every field you are
+not changing, or an "until" set on the phone is lost and the subscription revives.
+Push one per subscription, not one per receipt; one-off payments do not belong
+here. When a price changed, end the old one with "until" and add another.
+EOF
+}
+
+device_adb() {
+  : "${OUTLAY_DEVICE:?set it to a serial from adb devices}"
+  if command -v phone >/dev/null; then phone run -t "$OUTLAY_DEVICE" -- adb "$@"; else adb -s "$OUTLAY_DEVICE" "$@"; fi
+}
+
+call() {
+  local out
+  out=$(device_adb shell content call --uri "$uri" --method "$@" 2>&1) || true
+  case $out in
+    *'Bundle[{result='*) out=${out##*'Bundle[{result='}; echo "${out%%'}]'*}" ;;
+    *) echo "$out" >&2; return 1 ;;
+  esac
+}
+
+case ${1:-} in
+  pull) device_adb exec-out content read --uri "$uri/expenses" | jq . ;;
+  push)
+    json=$(jq -c 'if type == "array" then . else error("expected a JSON array of subscriptions") end' "${2:--}")
+    device_adb shell content write --uri "$uri/expenses" <<<"$json"
+    call import
+    ;;
+  rm)
+    shift
+    for id in "$@"; do
+      [[ $id =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "not a subscription id: $id" >&2; exit 1; }
+      call remove --arg "$id"
+    done
+    ;;
+  icons) find "$OUTLAY_ICONS/icons" -name "*${2:-}*.webp" -printf '%f\n' | sed 's/\.webp$//' | sort ;;
+  icon)
+    [[ ${2:-} =~ ^[a-z0-9-]+$ && -f ${3:-} ]] || { usage >&2; exit 1; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    src=$3
+    if [[ $src == *.svg ]]; then resvg -w 96 "$src" "$tmp/icon.png"; src=$tmp/icon.png; fi
+    cwebp -quiet -q 85 -resize 96 0 "$src" -o "$tmp/icon.webp"
+    device_adb shell content write --uri "$uri/icons/$2" <"$tmp/icon.webp"
+    ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac
