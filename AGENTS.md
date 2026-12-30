@@ -33,7 +33,11 @@ There is no default phone: if `$OUTLAY_DEVICE` is unset and you do not know whic
 ### Import
 
 1. `outlay pull` and look for the subscription by name and brand as well as id: entries made on the phone have random ids.
-2. Build the array. `id`, `name`, `amount`, `currency`, `date` and `repeat` are required.
+2. Search the mail in two passes:
+   - For each active subscription, find every email its company sent since the last charge, by sender or name only. Open each one and work out from its content what it means for the subscription: a cancellation, a price change, a failed payment, or nothing. Do not filter or dismiss them by subject. If a store bills it (Google Play, Apple), do the same with the store's emails about it.
+   - Then receipts, invoices and bank alerts, for subscriptions that are not here yet.
+3. Check that each new one is the user's. Reaching their mailbox does not prove it, nor does being paid from their card or wallet: it may be someone else's. If it names another person, or nothing says what the charge is for, do not push it: ask the user.
+4. Build the array. `id`, `name`, `amount`, `currency`, `date` and `repeat` are required.
 
    ```json
    [
@@ -50,7 +54,7 @@ There is no default phone: if `$OUTLAY_DEVICE` is unset and you do not know whic
    ]
    ```
 
-3. `outlay push`, then `outlay pull` to confirm.
+5. `outlay push`, then `outlay pull` to confirm. Tell the user what was added, changed and left out, and which active subscriptions had no mail to check.
 
 How the data behaves:
 
