@@ -110,6 +110,13 @@ fun Charge.billedAt(amount: BigDecimal?) =
 fun Charge.paidOn(day: LocalDate, amount: BigDecimal?) =
     billedAt(null).copy(paid = (expense.paid - date + listOfNotNull(amount?.let { day to it })).toSortedMap())
 
+fun List<Expense>.after(old: Expense) = filter { old.until != null && it.name == old.name && it.date > old.until }.minByOrNull { it.date }
+
+fun List<Expense>.before(new: Expense) = filter { it.name == new.name && it.until != null && it.until < new.date }.maxByOrNull { it.date }
+
+fun List<Expense>.soFar(expense: Expense, today: LocalDate): Map<String, Cost> =
+    (generateSequence(expense) { before(it) }.toList()).flatMap { it.charges(it.date, today) }.filter { !it.open }.sum()
+
 fun List<Expense>.charges(from: LocalDate, to: LocalDate): List<Charge> = flatMap { it.charges(from, to) }.sortedBy { it.date }
 
 fun Expense.active(today: LocalDate) = dates(today.plusDays(1), today.plusYears(2)).any()

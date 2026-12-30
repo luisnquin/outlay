@@ -208,7 +208,7 @@ fun Home(today: LocalDate) {
             Calendar(pager, month, expenses, today, day, { settings = true }) { day = if (day == it) null else it }
             if (expenses.isEmpty()) Starters { adding = it }
             if (charges.isNotEmpty()) Total(month, charges.sum()) { summing = true }
-            if (next.isNotEmpty()) Yearly(next.sum { it.expense.yearly })
+            if (next.isNotEmpty()) Yearly(next.filter { expenses.after(it.expense) == null }.sum { it.expense.yearly })
         }
         Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding()).imePadding(), Alignment.TopCenter) {
             val bottom = insets.calculateBottomPadding() + 96.dp
@@ -418,7 +418,9 @@ private fun Movement(charge: Charge, section: Section, today: LocalDate, modifie
                 val state = charge.state()?.takeUnless { section.gone }
                 val brand = expense.brand?.takeUnless { expense.name.contains(it, ignoreCase = true) }
                 val repeat = stringResource(expense.repeat.label).takeIf { section.repeats && expense.repeat != Repeat.MONTHLY }
-                val detail = listOfNotNull(date.near(today).takeIf { section.dated }, state, move?.since?.let { stringResource(R.string.changes_on, it.text("d MMM")) }, repeat, brand, ended).joinToString(" · ")
+                val price = Store.expenses.after(expense)?.takeIf { it.date > today && it.cost != expense.cost }?.let { stringResource(R.string.price_from, money(it.cost, it.currency), it.date.text("d MMM")) }
+                    ?: Store.expenses.before(expense)?.takeIf { date == expense.date && it.cost != expense.cost }?.let { stringResource(R.string.price_was, money(it.cost, it.currency)) }
+                val detail = listOfNotNull(date.near(today).takeIf { section.dated }, state, price?.takeUnless { section.gone }, move?.since?.let { stringResource(R.string.changes_on, it.text("d MMM")) }, repeat, brand, ended).joinToString(" · ")
                 if (detail.isNotEmpty()) Text(detail, color = grey, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (move != null && section.move == null) Route(move, Modifier.padding(top = 4.dp))
             }
@@ -433,12 +435,14 @@ private fun Movement(charge: Charge, section: Section, today: LocalDate, modifie
         AnimatedVisibility(open, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             Column(Modifier.padding(start = 78.dp, end = 20.dp, top = 4.dp, bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
                 if (expense.varies && !section.gone && expense.due(minOf(date, today)) == expense.due(date)) Record(charge, today)
+                if (!expense.varies && expense.until == null && expense.date <= today && charge == expense.next(today)) Leaving(expense, today)
                 Detail(R.string.method, charge.method ?: stringResource(R.string.not_set), charge.method)
                 charge.movedFrom?.let { Detail(R.string.before, it, it) }
                 expense.moves.filterKeys { it > date }.forEach { (day, method) -> Detail(stringResource(R.string.from_day, day.text("d MMM yyyy")), method, method) }
                 if (expense.paid.isNotEmpty()) Detail(
                     R.string.charged, expense.paid.entries.reversed().take(6).joinToString("\n") { "${it.key.text("d MMM")}: ${money(it.value, expense.currency)}" },
                 )
+                Store.expenses.soFar(expense, today).ifEmpty { null }?.let { Detail(R.string.so_far, it.text()) }
                 Detail(R.string.repeats, stringResource(expense.repeat.label))
                 Detail(R.string.first, expense.date.text("d MMM yyyy"))
                 expense.until?.let { Detail(R.string.ends, it.text("d MMM yyyy")) }
@@ -485,6 +489,36 @@ private fun Record(charge: Charge, today: LocalDate) {
     }
     if (charge.open && amount != null) Action(stringResource(R.string.mark_paid), Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Store.upsert(listOf(charge.paidOn(minOf(charge.date, today), amount)))
+    }
+}
+
+@Composable
+private fun Leaving(expense: Expense, today: LocalDate) {
+    val colors = MaterialTheme.colorScheme
+    val last = expense.cancelled(today).until ?: return
+    val steps = listOf(
+        today to stringResource(R.string.cancel_with, expense.brand ?: expense.name),
+        last to stringResource(R.string.last_day),
+        last.plusDays(1) to stringResource(R.string.not_charged, money(expense.cost, expense.currency)),
+    )
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp).clip(ControlShape).background(colors.surfaceContainerHighest).padding(16.dp), Arrangement.spacedBy(10.dp)) {
+        Text(stringResource(R.string.if_cancelled), Modifier.semantics { heading() }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Column {
+            steps.forEachIndexed { i, (day, text) ->
+                Row(
+                    Modifier.semantics(mergeDescendants = true) {}.drawBehind {
+                        val dot = Offset(4.dp.toPx(), 9.sp.toPx())
+                        if (i < steps.lastIndex) drawLine(colors.outline, dot, dot.copy(y = dot.y + size.height), 1.5.dp.toPx())
+                        drawCircle(if (i == 0) colors.primary else colors.outline, 4.dp.toPx(), dot)
+                    }.padding(start = 18.dp, bottom = if (i < steps.lastIndex) 10.dp else 0.dp),
+                    Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(day.text("d MMM yyyy"), Modifier.weight(0.4f).alignByBaseline(), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+                    Text(text, Modifier.weight(0.6f).alignByBaseline(), fontSize = 14.sp, lineHeight = 18.sp)
+                }
+            }
+        }
+        Text(stringResource(R.string.saves, money(expense.yearly, expense.currency)), color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
     }
 }
 

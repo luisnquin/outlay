@@ -71,4 +71,12 @@
     <string name="data_stays">Everything is stored only on this phone. There is no account, server or cloud copy. Outlay goes online only to fetch an icon from a URL you type.</string>
     <string name="data_lost">If you uninstall the app, its data is deleted.</string>
     <string name="changes_on">Changes on %s</string>
+    <string name="price_from">%1$s from %2$s</string>
+    <string name="price_was">was %s</string>
+    <string name="so_far">Charges so far</string>
+    <string name="if_cancelled">If you cancel today</string>
+    <string name="cancel_with">Cancel it with %s</string>
+    <string name="last_day">Last day you have it</string>
+    <string name="not_charged">No charge of %s</string>
+    <string name="saves">Saves %s a year</string>
 </resources>

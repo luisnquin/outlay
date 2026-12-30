@@ -70,4 +70,12 @@
     <string name="data_stays">Todo se guarda solo en este teléfono. No hay cuenta, servidor ni copia en la nube. Outlay solo se conecta a internet para traer un icono desde una URL que escribas.</string>
     <string name="data_lost">Si desinstalas la app, sus datos se borran.</string>
     <string name="changes_on">Cambia el %s</string>
+    <string name="price_from">%1$s desde el %2$s</string>
+    <string name="price_was">antes %s</string>
+    <string name="so_far">Cobros hasta hoy</string>
+    <string name="if_cancelled">Si cancelas hoy</string>
+    <string name="cancel_with">Cancélala con %s</string>
+    <string name="last_day">Último día que la tienes</string>
+    <string name="not_charged">Ya no se cobra %s</string>
+    <string name="saves">Ahorras %s al año</string>
 </resources>

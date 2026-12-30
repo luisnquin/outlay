@@ -89,6 +89,21 @@ class ExpenseTest {
     }
 
     @Test
+    fun aPriceChangeLinksBothEntries() {
+        val today = day("2027-01-22")
+        val old = expense("2026-11-05", Repeat.MONTHLY, "2027-01-04")
+        val new = expense("2027-01-05", Repeat.MONTHLY).copy(id = "b", amount = "20.00".toBigDecimal())
+        val all = listOf(new, old, new.copy(id = "c", name = "Other"))
+        assertEquals(new, all.after(old))
+        assertEquals(old, all.before(new))
+        assertEquals(null, all.after(new))
+        assertEquals(null, all.before(old))
+        assertEquals(mapOf("USD" to Cost("52.00".toBigDecimal())), all.soFar(new, today))
+        val bill = expense("2026-12-05", Repeat.MONTHLY).copy(amountMax = "40.00".toBigDecimal(), paid = sortedMapOf(day("2026-12-05") to "24.10".toBigDecimal()))
+        assertEquals(mapOf("USD" to Cost("24.10".toBigDecimal())), listOf(bill).soFar(bill, today))
+    }
+
+    @Test
     fun yearlyCostAddsEveryRepeat() {
         val next = Repeat.entries.map { expense("2027-01-05", it) }.upcoming(day("2027-01-10")).values.flatten()
         assertEquals(mapOf("USD" to Cost("1040.00".toBigDecimal())), next.sum { it.expense.yearly })
